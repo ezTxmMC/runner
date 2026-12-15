@@ -8,7 +8,10 @@ pub struct MainConfig {
 
 impl MainConfig {
     pub fn new(simultaneous_container: u8) -> Self {
-        Self { simultaneous_container, specific: "default".to_string() }
+        Self {
+            simultaneous_container,
+            specific: "default".to_string(),
+        }
     }
 
     pub fn set_specific(&mut self, specific: String) {
@@ -40,4 +43,10 @@ impl Workflow {
 pub struct Step {
     name: String,
     command: String,
+}
+
+impl Step {
+    pub fn new(name: String, command: String) -> Self {
+        Self { name, command }
+    }
 }
