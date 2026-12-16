@@ -790,6 +790,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tar",
  "tokio",
 ]
 

@@ -1,125 +1,115 @@
 pub mod config;
 pub mod docker;
 pub mod interaction;
+pub mod workflow;
 
-use std::collections::HashMap;
 use std::env;
 use std::error::Error;
-use std::fs::read_dir;
-use std::path::Path;
 use std::process::exit;
-use std::thread::sleep;
-use std::time::Duration;
+use std::time::Instant;
 
-use crate::config::config_handler::{Config, ConfigHandler};
-use crate::config::types::{MainConfig, Workflow};
-use crate::docker::client::DockerClient;
-use crate::interaction::cli;
+use crate::interaction::{cli, progress};
+use crate::workflow::management::WorkflowManagement;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
 
-    if args.len() != 0 {
+    if !args.is_empty() {
         match args[0].to_lowercase().as_str() {
+            "help" | "--help" | "-h" => print_help(),
+            "start" => {
+                let main_config_handler = config::config_handler::initialize_main_config()?;
+                let mut workflow_management = WorkflowManagement::new(
+                    main_config_handler.data().specific(),
+                    "unix:///var/run/docker.sock".to_string(),
+                    main_config_handler.data(),
+                )?;
+
+                let mut had_error = false;
+                for (file_name, workflow_config) in workflow_management.configs() {
+                    let mut workflow = workflow_config.data();
+                    let workflow_name = workflow.name();
+                    let image = workflow.docker().image();
+                    let started_at = Instant::now();
+
+                    progress::print_workflow_header(&workflow_name, &file_name, &image);
+                    match workflow_management.run_workflow(workflow).await {
+                        Ok(()) => progress::print_workflow_ok(&workflow_name, started_at.elapsed()),
+                        Err(err) => {
+                            progress::print_workflow_err(
+                                &workflow_name,
+                                &err.to_string(),
+                                started_at.elapsed(),
+                            );
+                            had_error = true;
+                        }
+                    }
+                }
+
+                if had_error {
+                    exit(1);
+                }
+            }
             "workflow" => {
                 if args.len() < 2 {
-                    exit(0)
+                    eprintln!("Missing workflow subcommand. Expected: add, remove, list");
+                    exit(1);
                 }
 
                 match args[1].to_lowercase().as_str() {
                     "add" => {
                         cli::add_workflow()?;
                     }
-                    _ => exit(0),
+                    "remove" => {
+                        // TODO
+                        eprintln!("'workflow remove' is not implemented yet.");
+                        exit(1);
+                    }
+                    "list" => {
+                        // TODO
+                        eprintln!("'workflow list' is not implemented yet.");
+                        exit(1);
+                    }
+                    other => {
+                        eprintln!("Unknown workflow subcommand: {other}");
+                        exit(1);
+                    }
                 }
             }
-            _ => exit(0),
+            other => {
+                eprintln!("Unknown command: {other}");
+                print_help();
+                exit(1);
+            }
         }
 
-        exit(0)
+        return Ok(());
     }
 
-    let main_config_path = Path::new("runner.json");
-
-    let main_config = Config::new(
-        ".".to_string(),
-        main_config_path.to_str().unwrap().to_string(),
-        MainConfig::new(2),
-    );
-
-    let mut main_config_handler = ConfigHandler::new(&main_config);
-    if !main_config_path.exists() || !main_config_path.is_file() {
-        main_config_handler
-            .save()
-            .expect("Failed saving runner config.");
-    }
-    main_config_handler
-        .load()
-        .expect("Failed loading runner config.");
-
-    let path = Path::new(".runner-workflows");
-    if !path.exists() || !path.is_dir() {
-        println!("Found no workflows directory. Skipping runner.");
-        exit(0);
-    }
-
-    let mut configs: HashMap<String, ConfigHandler<Workflow>> = HashMap::new();
-
-    for entry in read_dir(".runner-workflows")? {
-        let entry = entry?;
-        if !entry.metadata()?.is_file() {
-            continue;
-        }
-
-        let file_name = entry.file_name().into_string().unwrap();
-        let config = Config::new(
-            path.to_str().unwrap().to_string(),
-            file_name.clone(),
-            Workflow::new(1, vec![]),
-        );
-
-        let mut config_handler = ConfigHandler::new(&config);
-        config_handler.load().unwrap_or_else(|error| {
-            panic!("Failed to load workflow file {}: {}", path.display(), error)
-        });
-
-        configs.entry(file_name).or_insert(config_handler);
-    }
-
-    let mut docker_client = DockerClient::connect(
-        main_config_handler.data().specific(),
-        "unix:///var/run/docker.sock".parse().unwrap(),
-    );
-    let container = docker_client
-        .create_container(
-            "TEST".parse().unwrap(),
-            "debian:trixie".parse().unwrap(),
-            false,
-            HashMap::new(),
-            HashMap::new(),
-        )
-        .await
-        .expect("Failed creating container.");
-
-    docker_client
-        .start_container(container.id().to_string())
-        .await
-        .expect("Failed starting container.");
-
-    sleep(Duration::from_secs(10));
-
-    docker_client
-        .stop_container(container.id().to_string())
-        .await
-        .expect("Failed stopping container.");
-
-    sleep(Duration::from_secs(2));
-
-    docker_client
-        .remove_container(container.id().to_string())
-        .await
-        .expect("Failed removing container.");
+    print_help();
 
     Ok(())
+}
+
+fn print_help() {
+    println!(
+        r#"runner 0.1.0
+Modern runner workflows application.
+
+USAGE:
+    runner [OPTIONS] <SUBCOMMAND>
+
+OPTIONS:
+    -c, --config <FILE>    Set pfad of config file
+    -v, --verbose          Show extended output
+    -h, --help             Help for this view
+    -V, --version          Show version
+
+SUBCOMMANDS:
+    start                  Start the runner
+    stop                   Stop the runner
+    status                 Show current status
+    help                   Help for this view"#
+    );
 }
